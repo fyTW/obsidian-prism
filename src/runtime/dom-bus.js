@@ -1,4 +1,5 @@
 // Obsidian Prism DOM 观察总线、三档调度器、零回流观察与双拍 Batcher
+// fyTW fork, 2026-11-29: avoid scheduling a new frame while the current batch drains.
 (function (root, factory) {
   const api = factory(root);
   const bind = (t) => { if (t) { t.__agPrismDomBus = t.__agDomBus = api; t.__agPrismPerfCaps = api.getPerfCaps; } };
@@ -228,7 +229,7 @@
       } finally { bFlush = false; if (mQ.size || wQ.size) schedBatch(); }
     }
     function schedBatch() {
-      if (bSched) return;
+      if (bSched || bFlush) return;
       bSched = true;
       const raf = gFn('requestAnimationFrame');
       if (raf) bRaf = raf(flushBatch); else bTmr = setTimeout(flushBatch, 0);

@@ -1,5 +1,6 @@
 // Wave 3A 综合单测：编译期 CSS 扁平化 (#102) + 共享 DOM 总线 dom-bus.js + 无损 performanceMode (8 语种)
 // + Blink CSS 降载 / Issue #97 模型名弹性宽度 + PR #103 微优化 + 完整 Teardown
+// fyTW fork, 2026-11-29: cover frame scheduling for work queued during a batch.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -217,6 +218,39 @@ test('dom-bus.js Read/Write Batcher: Proxy DOM asserts strict 0 Forced Reflow (a
   const lastReadIdx = ops.map((x) => x.startsWith('R:')).lastIndexOf(true);
   assert.ok(firstWriteIdx > lastReadIdx && lastReadIdx === 2, `0 Forced Reflow violated: ops=${JSON.stringify(ops)}`);
   assert.deepEqual(ops, ['R:offsetHeight', 'R:clientWidth', 'R:offsetHeight', 'W:width=110', 'W:width=120']);
+  bus.dispose(doc, win);
+});
+
+test('DOM batch schedules a follow-up frame only for work left after writes', () => {
+  const { doc, win } = createMockHostEnv();
+  const frames = [];
+  win.requestAnimationFrame = (callback) => frames.push(callback);
+  const bus = domBusMod.createInstance(doc, win);
+  const work = [];
+
+  bus.measure('first-read', () => {
+    work.push('first read');
+    bus.mutate('first-write', () => work.push('first write'));
+  });
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.deepEqual(work, ['first read', 'first write']);
+  assert.equal(frames.length, 0, 'a write consumed in the current frame must not schedule an empty frame');
+
+  bus.measure('read', () => {
+    work.push('read');
+    bus.measure('next-read', () => work.push('next read'));
+    bus.mutate('write', () => {
+      work.push('write');
+      bus.mutate('next-write', () => work.push('next write'));
+    });
+  });
+  frames.shift()();
+  assert.deepEqual(work.slice(2), ['read', 'write']);
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.deepEqual(work.slice(2), ['read', 'write', 'next read', 'next write']);
+  assert.equal(frames.length, 0);
   bus.dispose(doc, win);
 });
 
