@@ -1,4 +1,5 @@
 // Obsidian Prism — Route Choreography, Velvet Stream Feathering, Auto-Unfold & Lens Module (stream-choreography.js)
+// fyTW fork, 2026-11-29: skip stream records that cannot add new fade work.
 (function (root) {
   'use strict';
   const M = Math;
@@ -1095,9 +1096,18 @@ states.push([r, run]);
       let newBlocks = 0, lEl = null, bEx, bTb, bPr, bIn;
 
       for (const m of mutations) {
-        if (!m || isThoughtMutationRecord(m)) continue;
-        const target = m.target;
-        if (!target || isThoughtIsolatedNode(target)) continue;
+        const target = m?.target;
+        if (!target) continue;
+        const isTextChange = m.type === 'characterData';
+        let newLength, previousLength;
+        if (isTextChange) {
+          if (!isTxt(target)) continue;
+          // Records read the current text, so an already seen length needs no DOM checks.
+          newLength = txtOf(target).length;
+          previousLength = textLenMap.get(target);
+          if (newLength === previousLength) continue;
+        } else if (m.type !== 'childList' || !m.addedNodes?.length) continue;
+        if (isThoughtMutationRecord(m) || isThoughtIsolatedNode(target)) continue;
         const baseEl = isEl(target) ? target : peOf(target);
         if (!baseEl || getBus()?.isSkipped?.(baseEl)) continue;
         if (baseEl !== lEl) {
@@ -1112,17 +1122,13 @@ states.push([r, run]);
         }
         if (bEx) continue;
 
-        if (m.type === 'characterData') {
-          if (!isTxt(target)) continue;
-          const nLen = txtOf(target).length, pLen = textLenMap.get(target);
-          textLenMap.set(target, nLen);
-          if (pLen !== undefined ? nLen <= pLen : nLen <= 0 || nLen > 28) continue;
+        if (isTextChange) {
+          textLenMap.set(target, newLength);
+          if (previousLength !== undefined ? newLength < previousLength : newLength <= 0 || newLength > 28) continue;
           if (!bTb && !bPr) continue;
-          enqueueFadeRange(target, pLen ?? 0, nLen, now);
+          enqueueFadeRange(target, previousLength ?? 0, newLength, now);
           continue;
         }
-
-        if (m.type !== 'childList' || !m.addedNodes?.length) continue;
 
         const eachAdd = (fn) => { for (const a of m.addedNodes) { if (isThoughtIsolatedNode(a)) continue; if (isTxt(a)) fadeLeafTexts(a, now, 1); else if (isEl(a)) fn(a); } };
         const addBlk = (a, cls, dur) => { if (!seenBlocks.has(a) && newBlocks < 4) { seenBlocks.add(a); newBlocks++; snapTextLens(a, 12); markStreamClass(a, cls, dur); return true; } return false; };

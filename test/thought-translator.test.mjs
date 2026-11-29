@@ -1,3 +1,4 @@
+// fyTW fork, 2026-11-29: cover repeated and removal-only stream mutations.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -4376,6 +4377,7 @@ test('thought-client high-backlog pacer commits burst deltas via pSk without clo
     globalThis.cancelAnimationFrame = () => {};
 
     let closestCalls = 0;
+    let recordChecks = 0;
     const makeEl = (tag, attrs = {}) => ({
       nodeType: 1,
       tagName: tag.toUpperCase(),
@@ -4429,7 +4431,7 @@ test('thought-client high-backlog pacer commits burst deltas via pSk without clo
       isMotionStandardOrUltra: () => true,
       isConvRunning: () => true,
       isThoughtIsolatedNode: () => false,
-      isThoughtMutationRecord: () => false,
+      isThoughtMutationRecord: () => { recordChecks++; return false; },
       isManagedThoughtPanel: () => false,
       runGuardedMut: (fn) => fn(),
     });
@@ -4439,16 +4441,33 @@ test('thought-client high-backlog pacer commits burst deltas via pSk without clo
     ctl.onStreamMutations([{ type: 'characterData', target: textNode }]);
     assert.equal(ctl.getHighlightFadeState().activeCount, 0, 'Whitespace/ZWSP-only delta must not enqueue highlight range');
 
-    // 同一父元素连续 100 次 characterData 突变只解析 1 次祖先链
+    // MutationObserver delivers the final text for every record in the same batch.
     closestCalls = 0;
+    recordChecks = 0;
     const muts = [];
     for (let i = 0; i < 100; i++) {
       textNode.data += 'x';
       muts.push({ type: 'characterData', target: textNode });
     }
+    muts.splice(50, 0, { type: 'childList', target: para, addedNodes: [], removedNodes: [makeEl('span')] });
     ctl.onStreamMutations(muts);
+    assert.equal(recordChecks, 1, '100 records for the same final text should require one record classification');
     assert.ok(closestCalls <= 4, `Expected lastBaseEl memo to bound closest() calls across 100 mutations (got ${closestCalls})`);
-    assert.ok(ctl.getHighlightFadeState().activeCount >= 1);
+    const activeRanges = () => [...hlMap.values()].flatMap((bucket) =>
+      [...bucket].map((range) => [range.startOffset, range.endOffset]));
+    assert.deepEqual(activeRanges(), [[3, 103]]);
+    ctl.clearHighlightFade();
+
+    const textChange = [{ type: 'characterData', target: textNode }];
+    textNode.data = 'y'.repeat(103);
+    ctl.onStreamMutations(textChange);
+    assert.deepEqual(activeRanges(), [], 'same-length replacement leaves no append animation');
+    textNode.data = 'short';
+    ctl.onStreamMutations(textChange);
+    assert.deepEqual(activeRanges(), [], 'text truncation sets a new baseline for the next append');
+    textNode.data += '!';
+    ctl.onStreamMutations(textChange);
+    assert.deepEqual(activeRanges(), [[5, 6]]);
     ctl.clearHighlightFade();
     ctl.clearTransientTimers();
   } finally {
